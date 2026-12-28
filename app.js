@@ -127,14 +127,13 @@ async function enter() {
 }
 
 /* ── 메뉴 ── */
-const PAGES = [['home', '홈'], ['board', '공고'], ['calendar', '달력'], ['records', '내 기록'], ['jobs', 'Claude 작업'], ['benefits', '지원금'], ['settings', '설정']];
+const PAGES = [['home', '홈'], ['board', '공고'], ['calendar', '달력'], ['records', '내 기록'], ['jobs', '예전 작업'], ['benefits', '지원금'], ['settings', '설정']];
 const page = () => PAGES.some(p => p[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'home';
 function nav() {
   document.title = S.settings.name;
   const busy = S.jobs.filter(j => BUSY.includes(j.state)).length;
   const n = { board: S.items.filter(alive).length, records: S.items.filter(isRecord).length, jobs: busy ? busy + '건 진행 중' : S.jobs.length, benefits: S.benefits.length };
-  const text = agentOn() ? '작업 컴퓨터 켜짐' : S.devices.some(d => d.approved) ? '작업 컴퓨터 꺼짐. 공고와 기록은 그대로 볼 수 있어요.' : '작업 컴퓨터가 아직 연결되지 않았어요';
-  $('#nav').innerHTML = `<b>${esc(S.settings.name)}</b>${PAGES.map(([k, t]) => `<a href="#${k}" ${page() === k ? 'aria-current="page"' : ''}>${t}<span class="num">${n[k] || ''}</span></a>`).join('')}<a class="sync" href="#settings">${esc(text)}</a>`;
+  $('#nav').innerHTML = `<b>${esc(S.settings.name)}</b>${PAGES.filter(p => p[0] !== 'jobs' || S.jobs.length).map(([k, t]) => `<a href="#${k}" ${page() === k ? 'aria-current="page"' : ''}>${t}<span class="num">${n[k] || ''}</span></a>`).join('')}`;
 }
 
 /* ── 홈 ── */
@@ -142,7 +141,7 @@ const compact = (i, right = '') => {
   const n = nextDate(i);
   return `<button class="row ${open === i.id ? 'on' : ''}" data-item="${i.id}">${n || !i.applied ? dd(n && n.on) : '<span class="dd none">진행</span>'}<span><span class="t">${esc(i.name)}</span><span class="m">${esc([n && `${n.what} ${md(n.on)}`, i.applied ? label(i.result) : i.reward || i.prizeText].filter(Boolean).join(', '))}</span></span>${right}</button>`;
 };
-const jobTag = i => { const j = lastJob(i.id); return !j ? '<span></span>' : `<span class="tag ${j.state === 'fail' ? 'hot' : ''}">${{ wait: '대기 중', run: '준비 중', done: '자료 있음', fail: '실패', stop: '멈춤', stopping: '멈추는 중' }[j.state]}</span>`; };
+const jobTag = i => i.jobAt ? `<span class="tag ${/확인|못/.test(i.jobState || '') ? 'hot' : ''}">${esc(i.jobState || '맡김')}</span>` : lastJob(i.id)?.state === 'done' ? '<span class="tag">자료 있음</span>' : '<span></span>';
 const people = ['일', '월', '화', '수', '목', '금', '토'], cutName = n => short(n).replace(/\s*[(\[][^)\]]*[)\]]?/g, '').trim() || n;
 function brief() {
   const now = new Date(), h = now.getHours(), out = [], live = S.items.filter(alive);
@@ -154,6 +153,8 @@ function brief() {
   const top = live.map(i => [score(i), i]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 3).map(x => x[1]);
   if (top.length) add('지금 손대면 좋은 건 ', ...top.flatMap((i, k) => [k ? ', ' : '', link(i)]), ' 순서예요.');
   for (const j of S.jobs.filter(j => j.state === 'done' && now - new Date(j.ended) < DAY).slice(0, 2)) { const i = byId(j.item), q = [].concat(j.status?.ask || []).length; if (i) add('맡긴 ', { job: j.id, name: cutName(i.name) }, ` 자료가 다 됐어요.${q ? ` Claude가 물어본 게 ${q}개 있어요.` : ''}`); }
+  const ready = S.items.filter(i => i.jobState === '제출만 남음' && !i.applied && !i.hide);
+  if (ready.length) add('제출만 남은 건 ', ...ready.slice(0, 3).flatMap((i, k) => [k ? ', ' : '', link(i)]), '이에요.');
   const b = S.settings.brief;
   if (b?.text && now - new Date(b.at) < 1.5 * DAY) add(b.text);
   return out;
@@ -176,12 +177,12 @@ function home() {
     return `<div class="day ${[0].includes(d.getDay()) ? 'off' : ''}"><div><span class="d">${d.getDate()}</span> <span class="w">${k === 0 ? '오늘, ' : ''}${'일월화수목금토'[d.getDay()]}</span></div>${list.slice(0, cut).map(i => `<button data-item="${i.id}" class="${i.applied ? 'mine' : ''}" title="${esc(i.name)}"><span>${esc(short(i.name))}</span></button>`).join('')}${list.length > cut ? `<button class="more" data-date="${key}">${list.length - cut}개 더</button>` : ''}</div>`;
   });
   const pick = live.map(i => [score(i), i]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 8).map(x => x[1]);
-  const work = S.jobs.slice(0, 4), week = live.filter(i => i.deadline && left(i.deadline) <= 7).length;
+  const work = S.items.filter(i => i.jobAt && !i.applied && !i.hide).sort((a, b) => a.jobAt < b.jobAt ? 1 : -1).slice(0, 6), week = live.filter(i => i.deadline && left(i.deadline) <= 7).length;
   return `<section class="brief"><div>${brief().map((l, k) => `<${k ? 'p' : 'h1'}>${l.map(p => typeof p === 'string' ? esc(p) : `<a class="in" href="#home" ${p.job ? `data-job="${esc(p.job)}"` : `data-item="${esc(p.id)}"`}>${esc(p.name)}</a>`).join('')}</${k ? 'p' : 'h1'}>`).join('')}</div><button class="btn" data-do="speak" aria-pressed="${!!window.speechSynthesis?.speaking}">${window.speechSynthesis?.speaking ? '그만 읽기' : '읽어 줘'}</button></section>
   <div class="head"><div><h2 class="big">앞으로 2주 마감</h2><div class="sub">이번 주 안에 닫히는 공고 ${week}건. 초록색은 내가 낸 것.</div></div><button class="btn" data-do="add">직접 추가</button></div>
   <div class="strip">${days.join('')}</div>
   <div class="two"><section class="card"><h2>지금 준비하면 되는 것</h2><div class="compact">${pick.map(i => compact(i, jobTag(i))).join('') || '<p class="empty">남은 기간 안에 끝낼 수 있는 공고가 없어요.</p>'}</div></section>
-  <div class="stack"><section class="card"><h2>Claude 작업</h2><div class="compact">${work.map(j => { const i = byId(j.item); return `<button class="row" data-job="${j.id}" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="t">${esc(i?.name || '사라진 공고')}</span><span class="m">${esc(j.state === 'run' ? j.log.at(-1)?.t || '시작하는 중' : j.status?.headline || j.error || '')}</span></span>${i ? jobTag(i) : ''}</button>`; }).join('') || '<p class="sub" style="margin:0">공고를 열고 "자료 준비 시키기"를 누르면 여기서 진행 상황이 보여요.</p>'}</div></section>
+  <div class="stack"><section class="card"><h2>제출 준비</h2><div class="compact">${work.map(i => `<button class="row" data-item="${i.id}" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="t">${esc(i.name)}</span><span class="m">${esc(i.jobLine || (i.deadline ? `마감 ${md(i.deadline)}` : ''))}</span></span>${jobTag(i)}</button>`).join('') || '<p class="sub" style="margin:0">공고를 열고 "제출 직전까지 준비"를 누르면 Claude가 준비하고, 결과가 여기에 떠요.</p>'}</div></section>
   <section class="card"><h2>낸 것</h2><div class="compact">${going.map(i => compact(i, '')).join('') || '<p class="sub" style="margin:0">진행 중인 지원이 없어요.</p>'}</div></section></div></div>`;
 }
 
@@ -311,11 +312,10 @@ function benefits() {
 function settings() {
   const waiting = [...rows.items.values()].filter(i => i.wait).length, at = S.settings.synced && new Date(S.settings.synced);
   return `<h1 style="margin-bottom:20px">설정</h1><div class="stack" style="max-width:760px">
-  <section class="card"><h2>작업 컴퓨터</h2>${S.devices.map(d => `<div class="dev"><span><b>${esc(d.name)}</b> <span class="tag ${d.approved && d.on ? '' : 'dim'}">${!d.approved ? '승인 기다림' : d.on ? '켜짐' : '꺼짐'}</span>${d.approved ? '' : `<br><span class="sub">그 컴퓨터 창에 뜬 숫자가 <b class="num">${esc(d.code)}</b>이면 승인하세요.</span>`}</span><span class="btns">${d.approved ? '' : `<button class="btn go" data-dev="${d.id}" data-ok="1">승인</button>`}<button class="btn" data-dev="${d.id}">${d.approved ? '연결 끊기' : '거절'}</button></span></div>`).join('') || '<p style="margin:0">연결된 컴퓨터가 없어요.</p>'}
-  <p class="sub" style="margin:12px 0 0">Claude에게 자료 준비를 시킬 때만 켜면 돼요. 바탕 화면의 contest-hub 폴더에서 start.bat을 실행하세요.</p></section>
+  ${S.devices.some(d => d.approved) ? `<section class="card"><h2>연결된 컴퓨터</h2>${S.devices.filter(d => d.approved).map(d => `<div class="dev"><b>${esc(d.name)}</b><button class="btn" data-dev="${d.id}">연결 끊기</button></div>`).join('')}<p class="sub" style="margin:12px 0 0">자료 준비를 Claude 앱에서 하게 되어 이제 필요 없어요. 끊어도 됩니다.</p></section>` : ''}
   <section class="card"><h2>노션</h2><p style="margin:0">매일 밤 자동 업데이트가 새 공고를 여기로 가져오고, 여기서 바꾼 내용을 노션에 넣어요.${at ? ` 마지막으로 맞춘 때는 ${at.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.` : ''}${waiting ? ` 다음에 노션으로 갈 변경이 ${waiting}건 있어요.` : ''}</p></section>
   <section class="card"><h2>이름</h2><input type="text" id="name" maxlength="20" aria-label="이름" value="${esc(S.settings.name)}"><p class="sub" style="margin:8px 0 0">왼쪽 위와 브라우저 탭에 나와요.</p></section>
-  <section class="card"><h2>Claude</h2><label class="f" style="margin:0">쓸 모델<select id="model">${[['', 'Claude Code 기본값'], ['opus', 'Opus (꼼꼼함, 사용량 많음)'], ['sonnet', 'Sonnet (빠름, 사용량 적음)']].map(([k, t]) => `<option value="${k}" ${S.settings.model === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label><h3>Claude가 참고하는 내 정보</h3><p class="sub" style="margin:0 0 8px">초안을 쓸 때 이 내용만 사실로 씁니다. 틀린 게 있으면 고쳐 주세요.</p><textarea id="me" style="min-height:300px" aria-label="내 정보">${esc(S.settings.me)}</textarea><p style="margin:10px 0 0"><button class="btn go" data-do="saveme">저장</button></p></section>
+  <section class="card"><h2>Claude</h2><h3 style="margin-top:0">Claude가 참고하는 내 정보</h3><p class="sub" style="margin:0 0 8px">초안을 쓸 때 이 내용만 사실로 씁니다. 틀린 게 있으면 고쳐 주세요.</p><textarea id="me" style="min-height:300px" aria-label="내 정보">${esc(S.settings.me)}</textarea><p style="margin:10px 0 0"><button class="btn go" data-do="saveme">저장</button></p></section>
   <p><button class="btn" data-do="logout">로그아웃</button></p></div>`;
 }
 
@@ -334,8 +334,9 @@ function panel() {
   <details ${i.star_s || i.star_a ? 'open' : ''}><summary>자소서용으로 나눠 적기</summary>${[['star_s', '상황'], ['star_t', '맡은 일'], ['star_a', '내가 한 것'], ['star_r', '결과와 배운 점']].map(([k, t]) => `<label class="f">${t}<textarea data-e="${k}" style="min-height:62px">${esc(i[k])}</textarea></label>`).join('')}<p style="margin:10px 0 0"><button class="btn" data-do="copyrec">글로 복사</button></p></details><h3>증빙</h3>${files}`;
   box.innerHTML = `<div class="top"><span>${n || !rec ? dd(n && n.on) : ''} <span class="sub">${n ? n.what : ''}</span></span><button class="x" data-do="close" aria-label="닫기">×</button></div>
   <div class="sub">${esc([label(i.type), label(i.field)].filter(Boolean).join(', '))}</div><h2>${esc(i.name)}</h2>${i.host ? `<div class="sub">${esc(i.host)}</div>` : ''}
-  <div class="btns">${rec && !ongoing(i) ? '' : j ? `<button class="btn go" data-job="${j.id}">${BUSY.includes(j.state) ? '준비 상황 보기' : '준비한 자료 보기'}</button>` : '<button class="btn go" data-do="prepare">자료 준비 시키기</button>'}${web(i.url) ? `<a class="btn" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">공고 열기</a>` : ''}${web(i.output) ? `<a class="btn" href="${esc(i.output)}" target="_blank" rel="noopener noreferrer">결과물</a>` : ''}</div>
+  <div class="btns">${rec ? '' : `<button class="btn go" data-do="prepare">${i.jobAt ? 'Claude에 다시 맡기기' : '제출 직전까지 준비'}</button>`}${j ? `<button class="btn" data-job="${j.id}">예전 자료 보기</button>` : ''}${web(i.url) ? `<a class="btn" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">공고 열기</a>` : ''}${web(i.output) ? `<a class="btn" href="${esc(i.output)}" target="_blank" rel="noopener noreferrer">결과물</a>` : ''}</div>
   <div class="btns" style="margin-top:-6px"><button class="btn" data-do="applied" aria-pressed="${!!i.applied}">${i.applied ? '냈음' : '냈어요'}</button>${rec ? '' : `<button class="btn" data-do="pin" aria-pressed="${!!i.pin}">먼저 볼 것</button><button class="btn" data-do="hide">${i.hide ? '다시 보이기' : '관심 없음'}</button>`}${i.local ? '<button class="btn" data-do="delete">지우기</button>' : ''}</div>
+  ${i.jobAt && !rec ? `<div class="note"><b>${esc(i.jobState || 'Claude에 맡김')}</b> <span class="sub">${md(i.jobAt)}</span><br>${esc(i.jobLine || '열린 Claude 대화에서 보내기를 누르면 시작해요.')}${i.jobState ? '' : ` 앱이 안 열렸으면 <a href="${esc(ASK + encodeURIComponent(askText(i)))}" target="_blank" rel="noopener noreferrer">브라우저에서 열기</a>`}</div>` : ''}
   ${up ? `<p class="sub">받은 곳: <a href="#" data-item="${up.id}">${esc(up.name)}</a></p>` : ''}${kids.length ? `<p>${kids.map(k => `<button class="btn" data-item="${k.id}">${esc(k.name)}</button>`).join(' ')}</p>` : ''}
   ${rec ? recordForm + (facts.length ? `<details><summary>공고 정보</summary><dl style="margin-top:12px">${facts.map(([t, v]) => `<dt>${t}</dt><dd>${esc(v)}</dd>`).join('')}</dl></details>` : '') : `${i.judge ? `<div class="note" style="margin:16px 0">${esc(i.judge)}</div>` : ''}${i.why ? `<div class="note" style="margin:16px 0">${esc(i.why)}</div>` : ''}<dl>${facts.map(([t, v]) => `<dt>${t}</dt><dd>${esc(v)}</dd>`).join('')}</dl><details><summary>메모와 파일</summary><label class="f">메모<textarea data-e="record">${esc(i.record)}</textarea></label><h3>파일</h3>${files}</details>`}
   ${i.local ? '' : `<p class="sub"><a href="${notionUrl(i.id)}" target="_blank" rel="noopener noreferrer">노션에서 열기</a></p>`}`;
@@ -346,11 +347,13 @@ const dialog = $('#dialog');
 function ask(html, onSubmit) { dialog.innerHTML = `<form method="dialog">${html}</form>`; dialog.showModal(); $('form', dialog).onsubmit = async e => { if (e.submitter?.value === 'x') return; e.preventDefault(); try { await onSubmit(new FormData(e.target)); dialog.close(); } catch (err) { toast(err.message); } }; }
 const foot = t => `<div class="btns" style="justify-content:flex-end;margin-top:20px"><button class="btn" value="x" formnovalidate>취소</button><button class="btn go" value="ok">${t}</button></div>`;
 const levels = v => `<fieldset class="lv">${[[1, '분석만', '자격, 배점, 지난 수상작, 할 일'], [2, '초안까지', '분석하고 제출물 초안까지'], [3, '제출 파일까지', '바로 다듬어 낼 수 있는 워드, PDF까지. 제일 오래 걸려요']].map(([k, t, d]) => `<label><input type="radio" name="level" value="${k}" ${k === v ? 'checked' : ''}><b>${t}</b><span>${d}</span></label>`).join('')}</fieldset>`;
+// Claude 앱에 할 일이 채워진 새 대화를 엽니다. 윈도우가 긴 주소를 자르므로 글은 짧게 유지합니다.
+const ASK = 'https://claude.ai/new?q=', phone = /Android|iPhone|iPad|Mobi/i.test(navigator.userAgent);
+const askText = i => [`${i.name.slice(0, 45)} 제출 준비`, '제출 버튼만 남기고 끝까지 준비해 줘. 파일 만들고 신청 칸 채우고 첨부까지. 제출은 내가 눌러.', /^https?:/i.test(i.url || '') && i.url.length < 200 ? `공고 ${i.url}` : '', i.local ? `허브 ${i.id}` : `노션 ${notionUrl(i.id)}`].filter(Boolean).join('\n');
 function prepare(i) {
-  ask(`<h2>${esc(i.name)}</h2>${i.applied ? '' : i.deadline && left(i.deadline) < (PREP[i.prep] || 1) ? '<p class="note" style="background:var(--hot-soft)">마감까지 남은 날이 준비 시간보다 짧아요.</p>' : ''}${levels(3)}<label class="f">따로 할 말 (없으면 비워 두기)<textarea name="note" placeholder="예: 축구랑 엮어서, 팀 말고 혼자 낼 거야"></textarea></label>${foot('시키기')}`, async f => {
-    jobOpen = await rpc('hub_job', { p_item: i.id, p_level: Number(f.get('level')), p_note: f.get('note') });
-    await load(); toast(agentOn() ? '시작했어요. 다른 걸 하고 있어도 돼요.' : '시켜 뒀어요. 작업 컴퓨터를 켜면 시작해요.');
-  });
+  const q = encodeURIComponent(askText(i));
+  if (phone) window.open(ASK + q, '_blank', 'noopener'); else location.href = 'claude://claude.ai/new?q=' + q;
+  change(i.id, { jobAt: iso(new Date()), jobState: '', jobLine: '' }, 'Claude에서 보내기를 누르면 시작해요');
 }
 function again(j) {
   ask(`<h2>고쳐서 다시 시키기</h2><label class="f" style="margin-top:0">무엇을 바꿀지, 물어본 것의 답<textarea name="note" required style="min-height:130px" autofocus></textarea></label><h3>어디까지</h3>${levels(j.level)}${foot('다시 시키기')}`, async f => { await rpc('hub_job', { p_item: j.item, p_level: Number(f.get('level')), p_note: f.get('note'), p_id: j.id }); await load(); });
