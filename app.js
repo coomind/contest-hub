@@ -16,7 +16,7 @@ const md = s => { const d = day(s); return `${d.getMonth() + 1}/${d.getDate()}($
 const span = i => i.period ? i.period.slice(0, 10).replaceAll('-', '.') + (i.periodEnd ? ' ~ ' + i.periodEnd.slice(5, 10).replace('-', '.') : '') : '';
 const label = v => String(v || '').replace(/^[^\p{L}\p{N}]+/u, '');
 const ENDED = ['최종 합격·수상', '수료·완료', '탈락'];
-const alive = i => !i.hide && !i.applied && (!i.deadline || left(i.deadline) >= 0);
+const alive = i => !i.hide && !i.name?.startsWith('🗑') && !i.applied && (!i.deadline || left(i.deadline) >= 0);
 const ongoing = i => i.applied && !ENDED.includes(i.result);
 const isRecord = i => i.applied || ENDED.includes(i.result);
 const nextDate = i => {
@@ -123,12 +123,12 @@ async function enter() {
 }
 
 /* ── 메뉴 ── */
-const PAGES = [['home', '홈'], ['board', '공고'], ['interns', '인턴'], ['calendar', '달력'], ['records', '내 기록'], ['jobs', '예전 작업'], ['benefits', '지원금'], ['settings', '설정']];
+const PAGES = [['home', '홈'], ['board', '공고'], ['cash', '상금'], ['interns', '인턴'], ['calendar', '달력'], ['records', '내 기록'], ['jobs', '예전 작업'], ['benefits', '지원금'], ['settings', '설정']];
 const page = () => PAGES.some(p => p[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'home';
 function nav() {
   document.title = S.settings.name;
   const busy = S.jobs.filter(j => BUSY.includes(j.state)).length;
-  const n = { board: S.items.filter(alive).length, interns: openInterns().length, records: S.items.filter(isRecord).length, jobs: busy ? busy + '건 진행 중' : S.jobs.length, benefits: S.benefits.length };
+  const n = { board: S.items.filter(alive).length, cash: cashItems().length, interns: openInterns().length, records: S.items.filter(isRecord).length, jobs: busy ? busy + '건 진행 중' : S.jobs.length, benefits: S.benefits.length };
   $('#nav').innerHTML = `<b>${esc(S.settings.name)}</b>${PAGES.filter(p => p[0] !== 'jobs' || S.jobs.length).map(([k, t]) => `<a href="#${k}" ${page() === k ? 'aria-current="page"' : ''}>${t}<span class="num">${n[k] || ''}</span></a>`).join('')}`;
 }
 
@@ -177,17 +177,63 @@ function home() {
   return `<section class="brief"><div>${brief().map((l, k) => `<${k ? 'p' : 'h1'}>${l.map(p => typeof p === 'string' ? esc(p) : `<a class="in" href="#home" ${p.job ? `data-job="${esc(p.job)}"` : `data-item="${esc(p.id)}"`}>${esc(p.name)}</a>`).join('')}</${k ? 'p' : 'h1'}>`).join('')}</div><button class="btn" data-do="speak" aria-pressed="${!!window.speechSynthesis?.speaking}">${window.speechSynthesis?.speaking ? '그만 읽기' : '읽어 줘'}</button></section>
   <div class="head"><div><h2 class="big">앞으로 2주 마감</h2><div class="sub">이번 주 안에 닫히는 공고 ${week}건. 초록색은 내가 낸 것.</div></div><button class="btn" data-do="add">직접 추가</button></div>
   <div class="strip">${days.join('')}</div>
-  <div class="two"><section class="card"><h2>지금 준비하면 되는 것</h2><div class="compact">${pick.map(i => compact(i, jobTag(i))).join('') || '<p class="empty">남은 기간 안에 끝낼 수 있는 공고가 없어요.</p>'}</div></section>
+  <div class="two"><div class="stack lead"><section class="card"><h2>지금 준비하면 되는 것</h2><div class="compact">${pick.map(i => compact(i, jobTag(i))).join('') || '<p class="empty">남은 기간 안에 끝낼 수 있는 공고가 없어요.</p>'}</div></section>
+  <section class="card"><h2>챙기기 좋은 상금</h2><div class="compact">${cashItems().sort((a, b) => hunt(b) - hunt(a)).slice(0, 8).map(i => compact(i, `<span class="tag">${esc(cash(i).big)}</span>`)).join('') || '<p class="sub" style="margin:0">지금은 없어요.</p>'}</div><p style="margin:12px 0 0"><a class="btn" href="#cash">상금 전부 보기</a></p></section></div>
   <div class="stack"><section class="card"><h2>제출 준비</h2><div class="compact">${work.map(i => `<button class="row" data-item="${i.id}" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="t">${esc(i.name)}</span><span class="m">${esc(i.jobLine || (i.deadline ? `마감 ${md(i.deadline)}` : ''))}</span></span>${jobTag(i)}</button>`).join('') || '<p class="sub" style="margin:0">공고를 열고 "제출 직전까지 준비"를 누르면 Claude가 준비하고, 결과가 여기에 떠요.</p>'}</div></section>
   <section class="card"><h2>낸 것</h2><div class="compact">${going.map(i => compact(i, '')).join('') || '<p class="sub" style="margin:0">진행 중인 지원이 없어요.</p>'}</div></section></div></div>`;
 }
 
+/* ── 상금 ── */
+// 공고에 적힌 글에서 총상금, 1등 상금, 월 활동비를 읽어 냅니다. 원화가 아니면 순위를 매길 때만 대략 환산합니다.
+const AMT = '([\\d,]+(?:\\.\\d+)?)\\s*(억|천만|만)?(?:\\s*(\\d)천)?\\s*(원|달러|유로)?', HEADS = '(?:\\d+\\s?(?:명|팀|점|편)\\s*(?:각\\s*)?)?';
+const amount = (t, before, cur) => {
+  for (const m of t.matchAll(new RegExp(before + AMT, 'g'))) {
+    if (!m[2] && !m[4]) continue;
+    const n = parseFloat(m[1].replaceAll(',', '')) * ({ 억: 1e8, 천만: 1e7, 만: 1e4 }[m[2]] || 1) + (m[3] || 0) * 1e3, c = m[4] || cur;
+    return { n: n * ({ 달러: 1400, 유로: 1600 }[c] || 1), c, t: `${m[1]}${m[2] || ''}${m[3] ? ` ${m[3]}천` : ''}${c === '달러' || c === '유로' ? (m[2] ? ' ' : '') + c : '원'}` };
+  }
+  return null;
+};
+const cashMemo = new Map();
+function cash(i) {
+  const raw = i.reward || i.prizeText || '';
+  if (cashMemo.has(raw)) return cashMemo.get(raw);
+  const t = raw.replace(/참가비[^,./)]*[,\d]*원?/g, ' ');
+  let r = null;
+  if (!/현금 상금 없음|활동비 없음/.test(t)) {
+    const month = amount(t, '(?:매월|월)[^\\d,.]{0,14}'), total = amount(t, '(?:총\\s?(?:상금|현금)?|합계)[^\\d]{0,5}'), top = amount(t, '(?:대상|금상|1등|1위|최우수|장학금|1인|활동비)[^\\d]{0,14}' + HEADS, total?.c) || (!total && !month ? amount(t, '') : null);
+    if (month) r = { n: month.n * 3, big: `월 ${month.t}`, sub: '활동비' };
+    else if (total || top) r = { n: top ? top.n : total.n * .3, big: total ? `총 ${total.t}` : `최고 ${top.t}`, sub: total && top && top.n < total.n ? `1등 ${top.t}` : '' };
+    if (r) r.slots = [...t.matchAll(/[×x]\s?(\d+)/g)].reduce((a, m) => a + +m[1], 0);
+  }
+  cashMemo.set(raw, r); return r;
+}
+const CASH_TYPES = ['공모전', '경진대회·해커톤', '현장실습·학교', '대외활동'];
+// 봉사, 멘토, 토론처럼 시간을 써야 하는 것은 빼고 글이나 결과물을 내서 받는 돈만 모읍니다.
+const cashItems = () => S.items.filter(i => alive(i) && i.fit !== '하' && CASH_TYPES.includes(label(i.type)) && !/봉사|멘토|토론/.test(i.name) && cash(i));
+function hunt(i) {
+  const c = cash(i), n = i.deadline ? left(i.deadline) : 40, need = PREP[i.prep] || 3;
+  return (n < need ? -40 : 0) + (i.pin ? 30 : 0) + Math.min(9, Math.log2(c.n / 1e5 + 1)) + Math.min(8, Math.log2(c.slots + 1) * 1.6) + ({ 상: 10, 중: 3 }[i.fit] || 0) + (need === 1 ? 7 : need > 7 ? -5 : 0) + (i.school || /충북대|CBNU|CIEAT/.test(`${i.name}${i.host || ''}`) ? 8 : 0) + (/^낮음/.test(i.comp || '') ? 5 : /높음/.test(i.comp || '') ? -3 : 0) + (i.aim ? 4 : 0) - n / 15;
+}
+const CASH = [['all', '전체', () => true], ['fast', '하루면 됨', i => i.prep === '⚡ 하루면 됨'], ['big', '1등 200만원 이상', i => !cash(i).big.startsWith('월') && cash(i).n >= 2e6], ['school', '충북대, 충청', i => i.chung || i.school || label(i.type) === '현장실습·학교'], ['pay', '활동비 받기', i => cash(i).big.startsWith('월') || label(i.type) === '대외활동']];
+let C = store.get('cash', { quick: 'all', sort: 'hunt' }), cashShown = 60;
+const cashRow = i => `<button class="row prize ${open === i.id ? 'on' : ''}" data-item="${i.id}">${dd(i.deadline)}<span><span class="t">${i.pin ? '<span class="tag">먼저</span> ' : ''}${esc(i.name)}</span><span class="m">${esc([i.deadline && left(i.deadline) < (PREP[i.prep] || 3) ? '시간 빠듯' : '', label(i.prep), i.comp && /^(낮음|보통|높음)/.test(i.comp) ? `경쟁 ${i.comp}` : '', i.host].filter(Boolean).join(', '))}</span></span><span class="won"><b>${esc(cash(i).big)}</b>${cash(i).sub ? `<span>${esc(cash(i).sub)}</span>` : ''}</span></button>`;
+const huntList = () => cashItems().filter(CASH.find(q => q[0] === C.quick)?.[2] || (() => true)).sort((a, b) => C.sort === 'top' ? cash(b).n - cash(a).n : C.sort === 'deadline' ? ((a.deadline || '9') < (b.deadline || '9') ? -1 : 1) : hunt(b) - hunt(a));
+const scholarships = () => sortBenefits(S.benefits.filter(b => b.kind === '장학금' && b.can !== '해당 안 됨' && !b.done));
+function cashPage() {
+  const list = huntList(), sch = scholarships();
+  return `<div class="head"><div><h1>상금</h1><div class="sub">글이나 결과물을 내서 돈 받는 것만 모았어요. 하루면 되는 것 ${cashItems().filter(CASH[1][2]).length}건.</div></div></div>
+  <div class="side"><section><div class="chips" style="margin-top:0">${CASH.map(([k, t, f]) => `<button class="chip" data-cash="${k}" aria-pressed="${C.quick === k}">${t} <span class="num">${cashItems().filter(f).length}</span></button>`).join('')}<select data-cashsort aria-label="정렬">${[['hunt', '챙기기 좋은 순'], ['top', '1등 상금 큰 순'], ['deadline', '마감순']].map(([k, t]) => `<option value="${k}" ${C.sort === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+  <div class="rows">${list.slice(0, cashShown).map(cashRow).join('') || '<p class="empty" style="padding:28px 16px">조건에 맞는 공고가 없어요.</p>'}</div>${list.length > cashShown ? '<p><button class="btn" data-do="morecash">더 보기</button></p>' : ''}</section>
+  <section><h2 class="big" style="margin-bottom:14px">장학금</h2>${sch.length ? `<div class="rows one">${sch.map(benefitRow).join('')}</div><p class="sub"><a href="#benefits">지원금, 크레딧, 학생 할인도 보기</a></p>` : '<p class="sub">아직 옮겨 온 장학금이 없어요.</p>'}</section></div>`;
+}
+
 /* ── 공고 ── */
-const QUICK = [['all', '전체', () => true], ['week', '이번 주 마감', i => i.deadline && left(i.deadline) <= 7], ['money', '돈 되는 것', money], ['fast', '하루면 됨', i => i.prep === '⚡ 하루면 됨'], ['pin', '먼저 볼 것', i => i.pin || i.aim], ['cbnu', '충북대, 충청', i => i.chung || i.school], ['past', '지난 것, 숨긴 것', null]];
+const QUICK = [['all', '전체', () => true], ['week', '이번 주 마감', i => i.deadline && left(i.deadline) <= 7], ['fast', '하루면 됨', i => i.prep === '⚡ 하루면 됨'], ['pin', '먼저 볼 것', i => i.pin || i.aim], ['cbnu', '충북대, 충청', i => i.chung || i.school], ['past', '지난 것, 숨긴 것', null]];
 const uniq = k => [...new Set(S.items.map(i => i[k]).filter(Boolean))].sort((a, b) => label(a).localeCompare(label(b), 'ko'));
 function found() {
   if (onDate) return S.items.filter(i => !i.hide && (i.applied ? [i.submitBy, i.finalOn, i.resultOn] : [i.deadline]).some(d => d?.slice(0, 10) === onDate)).sort((a, b) => score(b) - score(a));
-  const past = F.quick === 'past', test = QUICK.find(q => q[0] === F.quick)?.[2], words = F.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const past = F.quick === 'past', test = QUICK.find(q => q[0] === F.quick)?.[2] || (() => true), words = F.q.toLowerCase().split(/\s+/).filter(Boolean);
   const rank = { 상: 0, 중: 1, 하: 3 };
   return S.items.filter(i => (past ? !isRecord(i) && !alive(i) : alive(i) && test(i)) && (!F.type || i.type === F.type) && (!F.field || i.field === F.field) && (!F.fit || i.fit === F.fit) && (!F.prep || i.prep === F.prep) && words.every(w => `${i.name} ${i.host || ''} ${i.reward || ''} ${i.judge || ''}`.toLowerCase().includes(w)))
     .sort((a, b) => (F.sort === 'fit' ? (rank[a.fit] ?? 2) - (rank[b.fit] ?? 2) : F.sort === 'rec' ? score(b) - score(a) : (b.pin ? 1 : 0) - (a.pin ? 1 : 0)) || (past ? -1 : 1) * ((a.deadline || '9') < (b.deadline || '9') ? -1 : (a.deadline || '9') > (b.deadline || '9') ? 1 : 0));
@@ -341,16 +387,18 @@ const showFile = attempt(async () => {
 
 /* ── 지원금, 설정 ── */
 let benefitCat = '';
+const CAN = { '바로 가능': 0, '조건 확인': 1, '해당 안 됨': 3 };
+const sortBenefits = l => l.sort((a, b) => (b.rec ? 1 : 0) - (a.rec ? 1 : 0) || (CAN[a.can] ?? 2) - (CAN[b.can] ?? 2));
+const benefitRow = b => `<details class="ben"><summary><span class="t">${esc(b.name)}</span> <span class="tag ${b.can === '바로 가능' ? '' : 'dim'}">${esc(b.can || '')}</span><div class="sub">${esc(b.reward || '')}</div></summary><dl>${[['제공', b.org], ['자격', b.eligibility], ['신청', b.apply], ['먼저', b.first], ['주의', b.note]].filter(x => x[1]).map(([t, v]) => `<dt>${t}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${/^https?:/.test(b.url || '') ? `<p><a class="btn" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer">사이트 열기</a></p>` : ''}</details>`;
 function benefits() {
   if (!S.benefits.length) return `<h1>지원금</h1><p class="empty">아직 옮겨 온 지원금이 없어요.</p>`;
-  const cats = [...new Set(S.benefits.map(b => b.cat).filter(Boolean))], rank = { '바로 가능': 0, '조건 확인': 1, '해당 안 됨': 3 };
-  const list = S.benefits.filter(b => !benefitCat || b.cat === benefitCat).sort((a, b) => (b.rec ? 1 : 0) - (a.rec ? 1 : 0) || (rank[a.can] ?? 2) - (rank[b.can] ?? 2));
+  const cats = [...new Set(S.benefits.map(b => b.cat).filter(Boolean))];
   return `<h1>지원금</h1><div class="chips"><button class="chip" data-cat="" aria-pressed="${!benefitCat}">전체</button>${cats.map(c => `<button class="chip" data-cat="${esc(c)}" aria-pressed="${benefitCat === c}">${esc(label(c))}</button>`).join('')}</div>
-  <div class="rows">${list.map(b => `<details style="margin:0;border-top:1px solid var(--line);padding:12px 16px"><summary>${esc(b.name)} <span class="tag ${b.can === '바로 가능' ? '' : 'dim'}">${esc(b.can || '')}</span><div class="sub" style="font-weight:400">${esc(b.reward || '')}</div></summary><dl style="margin-top:12px">${[['제공', b.org], ['자격', b.eligibility], ['신청', b.apply], ['먼저', b.first], ['주의', b.note]].filter(x => x[1]).map(([t, v]) => `<dt>${t}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${/^https?:/.test(b.url || '') ? `<p><a class="btn" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer">사이트 열기</a></p>` : ''}</details>`).join('')}</div>`;
+  <div class="rows">${sortBenefits(S.benefits.filter(b => !benefitCat || b.cat === benefitCat)).map(benefitRow).join('')}</div>`;
 }
 function settings() {
   const waiting = [...rows.items.values()].filter(i => i.wait).length, at = S.settings.synced && new Date(S.settings.synced);
-  return `<h1 style="margin-bottom:20px">설정</h1><div class="stack" style="max-width:760px">
+  return `<h1 style="margin-bottom:20px">설정</h1><div class="stack sets">
   ${S.devices.some(d => d.approved) ? `<section class="card"><h2>연결된 컴퓨터</h2>${S.devices.filter(d => d.approved).map(d => `<div class="dev"><b>${esc(d.name)}</b><button class="btn" data-dev="${d.id}">연결 끊기</button></div>`).join('')}<p class="sub" style="margin:12px 0 0">자료 준비를 Claude 앱에서 하게 되어 이제 필요 없어요. 끊어도 됩니다.</p></section>` : ''}
   <section class="card"><h2>노션</h2><p style="margin:0">매일 밤 자동 업데이트가 새 공고를 여기로 가져오고, 여기서 바꾼 내용을 노션에 넣어요.${at ? ` 마지막으로 맞춘 때는 ${at.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.` : ''}${waiting ? ` 다음에 노션으로 갈 변경이 ${waiting}건 있어요.` : ''}</p></section>
   <section class="card"><h2>이름</h2><input type="text" id="name" maxlength="20" aria-label="이름" value="${esc(S.settings.name)}"><p class="sub" style="margin:8px 0 0">왼쪽 위와 브라우저 탭에 나와요.</p></section>
@@ -414,7 +462,7 @@ function draw() {
   nav();
   const editing = act && act.closest('#panel') && /TEXTAREA|INPUT|SELECT/.test(act.tagName);
   const settingsEdit = page() === 'settings' && act && act.closest('main') && /TEXTAREA|INPUT/.test(act.tagName);
-  if (!settingsEdit) $('#main').innerHTML = { home, board, interns: internsPage, calendar, records, jobs, benefits, settings }[page()]();
+  if (!settingsEdit) $('#main').innerHTML = { home, board, cash: cashPage, interns: internsPage, calendar, records, jobs, benefits, settings }[page()]();
   if (!editing) { const y = $('#panel').scrollTop; panel(); $('#panel').scrollTop = y; }
   if (keep !== null && $('#q')) { $('#q').focus(); $('#q').setSelectionRange(keep, keep); }
   hydrate();
@@ -431,7 +479,7 @@ const upload = attempt(async (owner, files) => {
   await load(); toast('넣었어요');
 });
 const ACT = {
-  close() { open = null; draw(); }, add: () => add(false), addrec: () => add(true), more() { shown += 100; draw(); }, moreinterns() { internShown += 150; draw(); },
+  close() { open = null; draw(); }, add: () => add(false), addrec: () => add(true), more() { shown += 100; draw(); }, morecash() { cashShown += 60; draw(); }, moreinterns() { internShown += 150; draw(); },
   alldates() { onDate = null; draw(); },
   speak, retry: () => enter(), 
   async copylink() { try { await navigator.clipboard.writeText(myLink()); toast('복사했어요'); } catch { ask(`<h2>전용 링크</h2><textarea readonly style="min-height:90px">${esc(myLink())}</textarea>${foot('닫기')}`, () => {}); } },
@@ -448,7 +496,7 @@ const ACT = {
   saveme: attempt(async () => { await rpc('hub_meta', { p_key: 'me', p_value: $('#me').value }); $('#me').blur(); await load(); toast('저장했어요'); }),
 };
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-do],[data-item],[data-job],[data-quick],[data-month],[data-date],[data-file],[data-cat],[data-open],[data-save],[data-dev],[data-keep],[data-jobkind]');
+  const t = e.target.closest('[data-do],[data-item],[data-job],[data-quick],[data-month],[data-date],[data-file],[data-cat],[data-open],[data-save],[data-dev],[data-keep],[data-jobkind],[data-cash]');
   if (!t) return;
   const d = t.dataset;
   if (t.tagName === 'A' && (d.item || d.job)) e.preventDefault();
@@ -463,6 +511,7 @@ document.addEventListener('click', e => {
   else if (d.month) { const [y, m] = month.split('-').map(Number); month = d.month === '0' ? null : iso(new Date(y, m - 1 + Number(d.month), 1)).slice(0, 7); draw(); }
   else if (d.date) { onDate = d.date; if (page() === 'board') draw(); else location.hash = 'board'; }
   else if (d.file) { fileOpen = d.file; draw(); }
+  else if (d.cash) { C.quick = d.cash; cashShown = 60; store.set('cash', C); draw(); }
   else if ('cat' in d) { benefitCat = d.cat; draw(); }
 });
 document.addEventListener('input', e => {
@@ -477,6 +526,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const t = e.target, drop = t.closest('[data-drop]');
   if (drop) return upload(drop.dataset.drop, [...t.files]);
+  if ('cashsort' in t.dataset) { C.sort = t.value; store.set('cash', C); return draw(); }
   if (t.dataset.e) return change(t.closest('#panel') && open, { [t.dataset.e]: t.value }, '저장했어요');
   if (t.id === 'name' || t.id === 'model') attempt(async () => { await rpc('hub_meta', { p_key: t.id, p_value: t.value.trim() }); await load(); toast('저장했어요'); })();
 });
