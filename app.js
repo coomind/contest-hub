@@ -80,6 +80,7 @@ async function load(quiet) {
   };
   const done = quiet && S.jobs.find(j => j.state === 'done' && running.has(j.id));
   running = new Set(S.jobs.filter(j => BUSY.includes(j.state)).map(j => j.id));
+  getInterns(d.files.interns?.[0]?.size);
   draw();
   if (done) toast(`자료 준비가 끝났어요: ${byId(done.item)?.name || ''}`);
 }
@@ -127,12 +128,12 @@ async function enter() {
 }
 
 /* ── 메뉴 ── */
-const PAGES = [['home', '홈'], ['board', '공고'], ['calendar', '달력'], ['records', '내 기록'], ['jobs', '예전 작업'], ['benefits', '지원금'], ['settings', '설정']];
+const PAGES = [['home', '홈'], ['board', '공고'], ['interns', '인턴'], ['calendar', '달력'], ['records', '내 기록'], ['jobs', '예전 작업'], ['benefits', '지원금'], ['settings', '설정']];
 const page = () => PAGES.some(p => p[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'home';
 function nav() {
   document.title = S.settings.name;
   const busy = S.jobs.filter(j => BUSY.includes(j.state)).length;
-  const n = { board: S.items.filter(alive).length, records: S.items.filter(isRecord).length, jobs: busy ? busy + '건 진행 중' : S.jobs.length, benefits: S.benefits.length };
+  const n = { board: S.items.filter(alive).length, interns: openInterns().length, records: S.items.filter(isRecord).length, jobs: busy ? busy + '건 진행 중' : S.jobs.length, benefits: S.benefits.length };
   $('#nav').innerHTML = `<b>${esc(S.settings.name)}</b>${PAGES.filter(p => p[0] !== 'jobs' || S.jobs.length).map(([k, t]) => `<a href="#${k}" ${page() === k ? 'aria-current="page"' : ''}>${t}<span class="num">${n[k] || ''}</span></a>`).join('')}`;
 }
 
@@ -205,6 +206,49 @@ function board() {
   <div class="chips">${onDate ? `<button class="chip" data-do="alldates" aria-pressed="true">${md(onDate)}만 보는 중, 풀기</button>` : ''}${QUICK.map(([k, t]) => `<button class="chip" data-quick="${k}" aria-pressed="${!onDate && F.quick === k}">${t}</button>`).join('')}</div>
   <p class="sub" id="count" style="margin:0 0 10px">${list.length}건</p><div class="rows" id="rows">${rowsHtml(list.slice(0, shown))}</div>${list.length > shown ? '<p><button class="btn" data-do="more">더 보기</button></p>' : ''}`;
 }
+
+/* ── 인턴 전체 ── */
+// 링커리어와 사람인에 열려 있는 인턴 전부. 한 줄은 [번호, 출처, 제목, 회사, 직무, 지역, 마감, 상시, 대졸, 일본]
+const N = store.get('interns', { job: 'mine', q: '', region: '', when: '', only: '' });
+let interns = { at: '', jobs: [], list: [] }, internSize = null, internShown = 80;
+async function getInterns(size) {
+  if (!size || size === internSize) return;
+  internSize = size;
+  try { const o = await rpc('hub_file_get', { p_owner: 'interns', p_name: 'list.json' }); interns = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(o.data), c => c.charCodeAt(0)))); draw(); } catch { internSize = null; }
+}
+const openInterns = () => interns.list.filter(x => !x[6] || left(x[6]) >= 0);
+const mineInterns = () => S.items.filter(i => i.type === '💼 인턴·채용' && alive(i) && i.fit !== '하');
+const internUrl = x => x[1] === 'L' ? `https://linkareer.com/activity/${x[0]}` : `https://www.saramin.co.kr/zf_user/jobs/relay/view?rec_idx=${x[0]}`;
+const hit = t => { const s = t.toLowerCase(); return N.q.toLowerCase().split(/\s+/).filter(Boolean).every(w => s.includes(w)); };
+const inWeek = d => N.when === 'week' ? d && left(d) <= 7 : N.when === 'open' ? !d : true;
+const internHit = x => hit(`${x[2]} ${x[3]} ${x[5]}`) && (!N.region || x[5].includes(N.region)) && inWeek(x[6]) && (N.only === 'any' ? !x[8] : N.only === 'jp' ? x[9] : true);
+const mineHit = i => hit(`${i.name} ${i.host || ''} ${i.judge || ''}`) && (!N.region || (i.judge || '').includes(N.region)) && inWeek(i.deadline) && (N.only === 'jp' ? /일본/.test(i.name) : true);
+const REGION = ['서울', '경기', '인천', '충청', '대전', '세종', '부산', '대구', '전국'];
+const regionOf = x => /충북|충남/.test(x[5]) ? x[5] + ' 충청' : x[5];
+function internList() {
+  if (N.job === 'mine') {
+    const list = mineInterns().filter(mineHit).sort((a, b) => ({ 상: 0, 중: 1 }[a.fit] ?? 2) - ({ 상: 0, 중: 1 }[b.fit] ?? 2) || ((a.deadline || '9') < (b.deadline || '9') ? -1 : 1));
+    return { n: list.length, html: list.map(i => `<button class="row ${open === i.id ? 'on' : ''}" data-item="${i.id}">${i.deadline ? dd(i.deadline) : `<span class="dd none">${i.status === '상시' ? '상시' : '채용 시'}</span>`}<span><span class="t">${esc(i.name)}</span><span class="m">${esc([i.host, i.reward].filter(Boolean).join(', '))}</span></span><span class="won">${esc((i.judge || '').replace(/^직무:\s*/, ''))}</span><span class="p">${i.fit === '상' ? '<span class="tag">잘 맞음</span>' : ''}</span></button>`).join('') };
+  }
+  const have = new Set(S.items.map(i => i.url)), all = openInterns().filter(x => (N.job === '' || x[4] === Number(N.job)) && internHit([...x.slice(0, 5), regionOf(x), ...x.slice(6)])).sort((a, b) => (a[6] || '9') < (b[6] || '9') ? -1 : (a[6] || '9') > (b[6] || '9') ? 1 : 0);
+  return { n: all.length, html: all.slice(0, internShown).map(x => `<div class="row posting">${x[6] ? dd(x[6]) : `<span class="dd none">${x[7] || '채용 시'}</span>`}<span><a class="t" href="${internUrl(x)}" target="_blank" rel="noopener noreferrer">${esc(x[2])}</a><span class="m">${esc([x[3], x[5]].filter(Boolean).join(', '))}</span></span><span class="tags">${N.job === '' ? `<span class="tag dim">${esc(interns.jobs[x[4]])}</span>` : ''}${x[8] ? '<span class="tag dim">대졸 조건</span>' : ''}</span><span class="p">${have.has(internUrl(x)) ? '<span class="sub">담음</span>' : `<button class="btn" data-keep="${x[0]}">담기</button>`}</span></div>`).join('') + (all.length > internShown ? '<p class="more"><button class="btn" data-do="moreinterns">더 보기</button></p>' : '') };
+}
+const NONE = '<p class="empty" style="padding:28px 16px">조건에 맞는 인턴이 없어요. 필터를 하나 풀어 보세요.</p>';
+function internsPage() {
+  const r = internList(), all = openInterns(), cnt = {}; all.forEach(x => { cnt[x[4]] = (cnt[x[4]] || 0) + 1; });
+  const sel = (k, name, o) => `<select data-n="${k}" aria-label="${name}"><option value="">${name}</option>${o.map(([v, t]) => `<option value="${v}" ${N[k] === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  const chip = (v, t, n) => `<button class="chip" data-jobkind="${v}" aria-pressed="${N.job === String(v)}">${esc(t)} <span class="num">${n}</span></button>`;
+  return `<div class="head"><h1>인턴</h1>${interns.at ? `<span class="sub">링커리어와 사람인, ${md(interns.at)} 기준</span>` : ''}</div>
+  <div class="chips kinds">${chip('mine', '나한테 맞는 것', mineInterns().length)}${chip('', '전체', all.length)}${interns.jobs.map((t, i) => cnt[i] ? chip(i, t, cnt[i]) : '').join('')}</div>
+  <div class="filters four"><input type="search" id="q" data-n="q" placeholder="공고, 회사로 찾기" aria-label="찾기" value="${esc(N.q)}">${sel('region', '지역', REGION.map(x => [x, x]))}${sel('when', '마감', [['week', '일주일 안'], ['open', '상시, 채용 시']])}${sel('only', '조건', [['any', '대졸 조건 빼기'], ['jp', '일본 관련']])}</div>
+  <p class="sub" id="count" style="margin:12px 0 10px">${r.n}건</p><div class="rows" id="rows">${r.html || (internSize && !interns.at ? '<p class="empty" style="padding:28px 16px">불러오는 중</p>' : NONE)}</div>`;
+}
+const FIELD_OF = ['스포츠·축구·경마', 'AI·SW', 'AI·SW', '데이터·금융', 'AI·SW', '영상·콘텐츠·디자인', '영상·콘텐츠·디자인', '영상·콘텐츠·디자인', '영상·콘텐츠·디자인'];
+const keepIntern = attempt(async id => {
+  const x = interns.list.find(v => v[0] === id), job = interns.jobs[x[4]];
+  open = await rpc('hub_add', { p_data: { name: x[2], host: x[3], url: internUrl(x), type: '💼 인턴·채용', field: FIELD_OF[x[4]] || (x[4] === 12 ? '데이터·금융' : '일반·기타'), status: x[7] ? '상시' : '접수중', judge: `직무: ${job}.${x[5] ? ` ${x[5]}.` : ''}${x[8] ? ' 대졸 이상 조건이라 재학생이 되는지 먼저 확인.' : ''}`, ...(x[6] && { deadline: x[6] }) } });
+  await load(); toast('공고에 담았어요');
+});
 
 /* ── 달력 ── */
 function calendar() {
@@ -375,7 +419,7 @@ function draw() {
   nav();
   const editing = act && act.closest('#panel') && /TEXTAREA|INPUT|SELECT/.test(act.tagName);
   const settingsEdit = page() === 'settings' && act && act.closest('main') && /TEXTAREA|INPUT/.test(act.tagName);
-  if (!settingsEdit) $('#main').innerHTML = { home, board, calendar, records, jobs, benefits, settings }[page()]();
+  if (!settingsEdit) $('#main').innerHTML = { home, board, interns: internsPage, calendar, records, jobs, benefits, settings }[page()]();
   if (!editing) { const y = $('#panel').scrollTop; panel(); $('#panel').scrollTop = y; }
   if (keep !== null && $('#q')) { $('#q').focus(); $('#q').setSelectionRange(keep, keep); }
   hydrate();
@@ -392,7 +436,7 @@ const upload = attempt(async (owner, files) => {
   await load(); toast('넣었어요');
 });
 const ACT = {
-  close() { open = null; draw(); }, add: () => add(false), addrec: () => add(true), more() { shown += 100; draw(); },
+  close() { open = null; draw(); }, add: () => add(false), addrec: () => add(true), more() { shown += 100; draw(); }, moreinterns() { internShown += 150; draw(); },
   alldates() { onDate = null; draw(); },
   speak, retry: () => enter(), logout() { keep(null); location.hash = ''; location.reload(); },
   prepare: () => prepare(byId(open)), again: () => again(S.jobs.find(j => j.id === jobOpen)),
@@ -406,12 +450,14 @@ const ACT = {
   saveme: attempt(async () => { await rpc('hub_meta', { p_key: 'me', p_value: $('#me').value }); $('#me').blur(); await load(); toast('저장했어요'); }),
 };
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-do],[data-item],[data-job],[data-quick],[data-month],[data-date],[data-file],[data-cat],[data-open],[data-save],[data-dev]');
+  const t = e.target.closest('[data-do],[data-item],[data-job],[data-quick],[data-month],[data-date],[data-file],[data-cat],[data-open],[data-save],[data-dev],[data-keep],[data-jobkind]');
   if (!t) return;
   const d = t.dataset;
   if (t.tagName === 'A' && (d.item || d.job)) e.preventDefault();
   if (d.open) openFile(...JSON.parse(d.open)); else if (d.save) openFile(...JSON.parse(d.save), true);
   else if (d.dev) attempt(async () => { await rpc('hub_device', { p_id: d.dev, p_ok: !!d.ok }); await load(); })();
+  else if (d.keep) { t.disabled = true; keepIntern(d.keep); }
+  else if ('jobkind' in d) { N.job = d.jobkind; internShown = 80; store.set('interns', N); draw(); $('.kinds [aria-pressed=true]')?.scrollIntoView({ inline: 'center', block: 'nearest' }); }
   else if (d.do) ACT[d.do]();
   else if (d.item) { open = d.item; panel(); hydrate(); $('#panel').scrollTop = 0; $$('.row.on').forEach(r => r.classList.remove('on')); $$(`.row[data-item="${d.item}"]`).forEach(r => r.classList.add('on')); }
   else if (d.job) { jobOpen = d.job; open = null; if (page() === 'jobs') draw(); else location.hash = 'jobs'; }
@@ -422,6 +468,8 @@ document.addEventListener('click', e => {
   else if ('cat' in d) { benefitCat = d.cat; draw(); }
 });
 document.addEventListener('input', e => {
+  const nk = e.target.dataset?.n;
+  if (nk) { N[nk] = e.target.value; internShown = 80; store.set('interns', N); const r = internList(); $('#rows').innerHTML = r.html || NONE; $('#count').textContent = `${r.n}건`; return; }
   const k = e.target.dataset?.f;
   if (!k) return;
   F[k] = e.target.value; const had = onDate; onDate = null; shown = 80; store.set('filters', F);
@@ -461,7 +509,7 @@ document.addEventListener('submit', async e => {
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || dialog.open || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'Escape' && open) ACT.close();
-  if (e.key === '/' ) { e.preventDefault(); if (page() !== 'board') location.hash = 'board'; setTimeout(() => $('#q')?.focus(), 30); }
+  if (e.key === '/' ) { e.preventDefault(); if (!['board', 'interns'].includes(page())) location.hash = 'board'; setTimeout(() => $('#q')?.focus(), 30); }
 });
 addEventListener('hashchange', () => { if (document.body.classList.contains('gate')) return; if (page() !== 'board') onDate = null; if (page() === 'jobs') open = null; draw(); scrollTo(0, 0); });
 
