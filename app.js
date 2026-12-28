@@ -42,24 +42,22 @@ const byId = id => S.items.find(i => i.id === id);
 
 /* ── 저장소 ── */
 const BASE = 'https://quviidlftugsxzdamwib.supabase.co', KEY = 'sb_publishable_1jTw4kzcz5XvCGRqhYIyNQ_v_LG6JIm';
-let session = store.get('session', null), refreshing = null;
-const keep = o => { session = o && { access: o.access_token, refresh: o.refresh_token, until: Date.now() + o.expires_in * 1000 }; store.set('session', session); };
-async function http(path, body, token) {
+let key = store.get('mylink', null);
+const LINK = /(?:^|[#&?])k=([\w-]{24,})/;
+const takeKey = () => { // 전용 링크로 열면 이 기기에 기억하고 주소에서는 지웁니다.
+  const m = location.hash.match(LINK);
+  if (m) { key = m[1]; store.set('mylink', key); history.replaceState(null, '', location.pathname); }
+  return !!m;
+};
+const myLink = () => `${location.origin}${location.pathname}#k=${key}`;
+async function rpc(name, args = {}) {
+  if (!key) throw Object.assign(new Error('전용 링크로 열어 주세요'), { status: 401 });
   let r;
-  try { r = await fetch(BASE + path, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) }, body: JSON.stringify(body) }); } catch { throw new Error('인터넷 연결을 확인해 주세요'); }
+  try { r = await fetch(`${BASE}/rest/v1/rpc/${name}`, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json', 'x-hub-key': key }, body: JSON.stringify(args) }); } catch { throw new Error('인터넷 연결을 확인해 주세요'); }
   const o = await r.json().catch(() => null);
-  if (!r.ok) throw Object.assign(new Error(o?.msg || o?.message || o?.error_description || '저장소에 연결하지 못했어요'), { code: o?.error_code || o?.code, status: r.status });
+  if (!r.ok) throw Object.assign(new Error(o?.message || '저장소에 연결하지 못했어요'), { code: o?.code, status: r.status });
   return o;
 }
-async function token() {
-  if (!session) throw Object.assign(new Error('로그인이 필요해요'), { status: 401 });
-  if (session.until < Date.now() + 60e3) {
-    refreshing = refreshing || http('/auth/v1/token?grant_type=refresh_token', { refresh_token: session.refresh }).then(keep, e => { if (e.status) keep(null); throw e; }).finally(() => { refreshing = null; });
-    await refreshing;
-  }
-  return session.access;
-}
-const rpc = async (name, args = {}) => http('/rest/v1/rpc/' + name, args, await token());
 
 const rows = { items: new Map(), certs: new Map(), benefits: new Map() };
 let since = null, seen = '', loading = null;
@@ -88,7 +86,7 @@ let running = new Set();
 const BUSY = ['wait', 'run', 'stopping'], agentOn = () => S.devices.some(d => d.approved && d.on);
 let toastTimer;
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove('on'), 3200); }
-const attempt = fn => async (...a) => { try { return await fn(...a); } catch (e) { if (e.status === 401 || !session) return gate(); toast(e.message); } };
+const attempt = fn => async (...a) => { try { return await fn(...a); } catch (e) { if (e.status === 401 || e.code === '42501') return gate(key && STALE); toast(e.message); } };
 const change = attempt(async (id, o, msg) => { await rpc('hub_save', { p_kind: 'items', p_id: id, p_changes: o }); await load(); if (msg) toast(msg); });
 
 /* ── 파일 ── */
@@ -111,18 +109,15 @@ const openFile = attempt(async (owner, name, save) => {
 const hydrate = () => $$('img[data-pic]').forEach(async img => { const [o, n] = JSON.parse(img.dataset.pic); try { img.src = URL.createObjectURL(await getFile(o, n)); } catch { img.remove(); } });
 const ref = (o, n) => esc(JSON.stringify([o, n]));
 
-/* ── 로그인 ── */
-function gate(step = 'login', note = '') {
+/* ── 들어오기 ── */
+const STALE = '이 링크는 이제 안 열려요. 새 링크를 넣어 주세요.';
+function gate(note) {
   document.body.classList.add('gate'); $('#panel').hidden = true;
-  $('#main').innerHTML = step === 'claim'
-    ? `<form class="card" data-form="claim"><h1>처음 한 번만</h1><p class="sub">주인을 등록하는 코드예요. 채팅에서 받은 코드를 넣어 주세요.</p><label class="f">등록 코드<input type="text" name="code" required autofocus autocomplete="off"></label><p class="bad">${esc(note)}</p><button class="btn go">등록</button> <button type="button" class="btn" data-do="logout">다른 계정으로</button></form>`
-    : `<form class="card" data-form="login"><h1>로그인</h1><label class="f">이메일<input type="email" name="email" required autocomplete="username"></label><label class="f">비밀번호<input type="password" name="password" required minlength="8" autocomplete="current-password"></label><p class="bad" role="alert">${esc(note)}</p><div class="btns"><button class="btn go" value="in">로그인</button><button class="btn" value="up">처음이면 가입</button></div></form>`;
+  $('#main').innerHTML = `<form class="card" data-form="key"><h1>전용 링크로 열어 주세요</h1><p class="sub">링크를 한 번만 열면 이 기기에서는 바로 들어와져요. 여기에 붙여 넣어도 돼요.</p><label class="f">전용 링크<input type="text" name="key" required autofocus autocomplete="off" autocapitalize="off" spellcheck="false"></label><p class="bad" role="alert">${esc(note || '')}</p><button class="btn go">열기</button></form>`;
 }
-const WHY = { invalid_credentials: '이메일이나 비밀번호가 달라요.', email_not_confirmed: '메일함에서 확인 링크를 먼저 눌러 주세요.', weak_password: '비밀번호를 더 길게 만들어 주세요.', user_already_exists: '이미 가입한 이메일이에요. 로그인해 주세요.', over_email_send_rate_limit: '메일을 너무 자주 보냈어요. 한 시간 뒤에 다시 해 주세요.', email_address_not_authorized: '이 이메일로는 확인 메일을 못 보내요. Supabase에 가입한 이메일로 해 주세요.' };
 async function enter() {
   try { await load(); document.body.classList.remove('gate'); draw(); } catch (e) {
-    if (e.code === '42501') return gate('claim');
-    if (e.status === 401 || !session) return gate();
+    if (e.status === 401 || e.code === '42501') return gate(key && STALE);
     $('#main').innerHTML = `<p class="empty">${esc(e.message)} <button class="btn" data-do="retry">다시</button></p>`;
   }
 }
@@ -360,7 +355,7 @@ function settings() {
   <section class="card"><h2>노션</h2><p style="margin:0">매일 밤 자동 업데이트가 새 공고를 여기로 가져오고, 여기서 바꾼 내용을 노션에 넣어요.${at ? ` 마지막으로 맞춘 때는 ${at.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.` : ''}${waiting ? ` 다음에 노션으로 갈 변경이 ${waiting}건 있어요.` : ''}</p></section>
   <section class="card"><h2>이름</h2><input type="text" id="name" maxlength="20" aria-label="이름" value="${esc(S.settings.name)}"><p class="sub" style="margin:8px 0 0">왼쪽 위와 브라우저 탭에 나와요.</p></section>
   <section class="card"><h2>Claude</h2><h3 style="margin-top:0">Claude가 참고하는 내 정보</h3><p class="sub" style="margin:0 0 8px">초안을 쓸 때 이 내용만 사실로 씁니다. 틀린 게 있으면 고쳐 주세요.</p><textarea id="me" style="min-height:300px" aria-label="내 정보">${esc(S.settings.me)}</textarea><p style="margin:10px 0 0"><button class="btn go" data-do="saveme">저장</button></p></section>
-  <p><button class="btn" data-do="logout">로그아웃</button></p></div>`;
+  <section class="card"><h2>전용 링크</h2><p style="margin:0 0 12px">폰이나 노트북에서 이 링크를 한 번 열면 다음부터 바로 들어와져요. 링크가 있는 사람은 누구나 보고 고칠 수 있으니 남에게 보내지 마세요.</p><div class="btns"><button class="btn go" data-do="copylink">링크 복사</button><button class="btn" data-do="newlink">링크 새로 만들기</button><button class="btn" data-do="forget">이 기기에서 지우기</button></div></section></div>`;
 }
 
 /* ── 상세 ── */
@@ -438,7 +433,10 @@ const upload = attempt(async (owner, files) => {
 const ACT = {
   close() { open = null; draw(); }, add: () => add(false), addrec: () => add(true), more() { shown += 100; draw(); }, moreinterns() { internShown += 150; draw(); },
   alldates() { onDate = null; draw(); },
-  speak, retry: () => enter(), logout() { keep(null); location.hash = ''; location.reload(); },
+  speak, retry: () => enter(), 
+  async copylink() { try { await navigator.clipboard.writeText(myLink()); toast('복사했어요'); } catch { ask(`<h2>전용 링크</h2><textarea readonly style="min-height:90px">${esc(myLink())}</textarea>${foot('닫기')}`, () => {}); } },
+  newlink() { ask(`<h2>링크 새로 만들기</h2><p>예전 링크는 바로 막혀요. 다른 기기에서는 새 링크로 다시 열어야 해요.</p>${foot('새로 만들기')}`, async () => { key = await rpc('hub_link_new'); store.set('mylink', key); toast('새로 만들었어요. 링크를 복사해 두세요'); }); },
+  forget() { ask(`<h2>이 기기에서 지우기</h2><p>다시 들어오려면 전용 링크가 필요해요. 링크를 먼저 복사해 두세요.</p>${foot('지우기')}`, () => { key = null; store.set('mylink', null); location.hash = ''; location.reload(); }); },
   prepare: () => prepare(byId(open)), again: () => again(S.jobs.find(j => j.id === jobOpen)),
   stop: attempt(async () => { await rpc('hub_job_stop', { p_id: jobOpen }); await load(); }),
   applied() { const i = byId(open), on = !i.applied; change(i.id, on ? { applied: true, appliedOn: iso(new Date()), result: i.result || '📤 제출 완료' } : { applied: false, appliedOn: '', result: '' }, on ? '낸 것으로 옮겼어요' : '공고로 되돌렸어요'); },
@@ -489,34 +487,25 @@ for (const n of ['dragover', 'dragleave', 'drop']) document.addEventListener(n, 
   if (d && n === 'dragover') d.classList.add('over');
   if (d && n === 'drop') upload(d.dataset.drop, [...e.dataTransfer.files]);
 });
-document.addEventListener('submit', async e => {
-  const kind = e.target.dataset.form;
-  if (!kind) return;
+document.addEventListener('submit', e => {
+  if (e.target.dataset.form !== 'key') return;
   e.preventDefault();
-  const f = new FormData(e.target), up = e.submitter?.value === 'up', say = t => { $('.bad').textContent = t; }, btns = $$('button', e.target);
-  btns.forEach(b => { b.disabled = true; }); say('');
-  try {
-    if (kind === 'claim') {
-      const r = await rpc('hub_claim', { p_code: f.get('code') });
-      if (r === 'ok') return enter();
-      return say({ wrong: '코드가 달라요.', taken: '이미 다른 계정이 주인이에요.', closed: '등록이 닫혀 있어요. 새 코드가 필요해요.' }[r]);
-    }
-    const o = await http(up ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password', { email: f.get('email').trim(), password: f.get('password') });
-    if (o.access_token) { keep(o); return enter(); }
-    say('확인 메일을 보냈어요. 메일의 링크를 누르고(다른 사이트가 떠도 괜찮아요) 여기로 돌아와 로그인해 주세요.');
-  } catch (x) { say(WHY[x.code] || x.message); } finally { btns.forEach(b => { b.disabled = false; }); }
+  const v = new FormData(e.target).get('key').trim(), k = (v.match(LINK) || v.match(/^([\w-]{24,})$/))?.[1];
+  if (!k) { $('.bad').textContent = '전용 링크 전체를 붙여 넣어 주세요.'; return; }
+  key = k; store.set('mylink', k); enter();
 });
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || dialog.open || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'Escape' && open) ACT.close();
   if (e.key === '/' ) { e.preventDefault(); if (!['board', 'interns'].includes(page())) location.hash = 'board'; setTimeout(() => $('#q')?.focus(), 30); }
 });
-addEventListener('hashchange', () => { if (document.body.classList.contains('gate')) return; if (page() !== 'board') onDate = null; if (page() === 'jobs') open = null; draw(); scrollTo(0, 0); });
+addEventListener('hashchange', () => { if (takeKey()) return enter(); if (document.body.classList.contains('gate')) return; if (page() !== 'board') onDate = null; if (page() === 'jobs') open = null; draw(); scrollTo(0, 0); });
 
 let last = 0;
 setInterval(() => {
-  if (!session || document.hidden || document.body.classList.contains('gate')) return;
+  if (!key || document.hidden || document.body.classList.contains('gate')) return;
   if (Date.now() - last < (S.jobs.some(j => BUSY.includes(j.state)) ? 3e3 : 20e3)) return;
   last = Date.now(); load(true).catch(() => {});
 }, 1e3);
-if (session) enter(); else gate();
+takeKey(); store.set('session', null);
+if (key) enter(); else gate();
