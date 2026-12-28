@@ -78,7 +78,7 @@ async function load(quiet) {
   };
   const done = quiet && S.jobs.find(j => j.state === 'done' && running.has(j.id));
   running = new Set(S.jobs.filter(j => BUSY.includes(j.state)).map(j => j.id));
-  getInterns(d.files.interns?.[0]?.size);
+  getInterns(d.files.interns?.[0]?.size); getMoney(d.files.cash?.[0]?.size);
   draw();
   if (done) toast(`자료 준비가 끝났어요: ${byId(done.item)?.name || ''}`);
 }
@@ -123,12 +123,12 @@ async function enter() {
 }
 
 /* ── 메뉴 ── */
-const PAGES = [['home', '홈'], ['board', '공고'], ['cash', '상금'], ['interns', '인턴'], ['calendar', '달력'], ['records', '내 기록'], ['jobs', '예전 작업'], ['benefits', '지원금'], ['settings', '설정']];
+const PAGES = [['home', '홈'], ['board', '공고'], ['cash', '돈'], ['interns', '인턴'], ['calendar', '달력'], ['records', '내 기록'], ['jobs', '예전 작업'], ['benefits', '지원금'], ['settings', '설정']];
 const page = () => PAGES.some(p => p[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'home';
 function nav() {
   document.title = S.settings.name;
   const busy = S.jobs.filter(j => BUSY.includes(j.state)).length;
-  const n = { board: S.items.filter(alive).length, cash: cashItems().length, interns: openInterns().length, records: S.items.filter(isRecord).length, jobs: busy ? busy + '건 진행 중' : S.jobs.length, benefits: S.benefits.length };
+  const n = { board: S.items.filter(alive).length, cash: cashItems().length + bucks.list.filter(x => x.f).length, interns: openInterns().length, records: S.items.filter(isRecord).length, jobs: busy ? busy + '건 진행 중' : S.jobs.length, benefits: S.benefits.length };
   $('#nav').innerHTML = `<b>${esc(S.settings.name)}</b>${PAGES.filter(p => p[0] !== 'jobs' || S.jobs.length).map(([k, t]) => `<a href="#${k}" ${page() === k ? 'aria-current="page"' : ''}>${t}<span class="num">${n[k] || ''}</span></a>`).join('')}`;
 }
 
@@ -219,13 +219,54 @@ const CASH = [['all', '전체', () => true], ['fast', '하루면 됨', i => i.pr
 let C = store.get('cash', { quick: 'all', sort: 'hunt' }), cashShown = 60;
 const cashRow = i => `<button class="row prize ${open === i.id ? 'on' : ''}" data-item="${i.id}">${dd(i.deadline)}<span><span class="t">${i.pin ? '<span class="tag">먼저</span> ' : ''}${esc(i.name)}</span><span class="m">${esc([i.deadline && left(i.deadline) < (PREP[i.prep] || 3) ? '시간 빠듯' : '', label(i.prep), i.comp && /^(낮음|보통|높음)/.test(i.comp) ? `경쟁 ${i.comp}` : '', i.host].filter(Boolean).join(', '))}</span></span><span class="won"><b>${esc(cash(i).big)}</b>${cash(i).sub ? `<span>${esc(cash(i).sub)}</span>` : ''}</span></button>`;
 const huntList = () => cashItems().filter(CASH.find(q => q[0] === C.quick)?.[2] || (() => true)).sort((a, b) => C.sort === 'top' ? cash(b).n - cash(a).n : C.sort === 'deadline' ? ((a.deadline || '9') < (b.deadline || '9') ? -1 : 1) : hunt(b) - hunt(a));
-const scholarships = () => sortBenefits(S.benefits.filter(b => b.kind === '장학금' && b.can !== '해당 안 됨' && !b.done));
+// 장학금, 지원금, 대회 전체 목록은 저장소의 파일 하나로 받습니다. f=1은 조건을 읽고 고른 것.
+let bucks = { list: [], con: [], at: '' }, buckSize = null, conShown = 80;
+async function getMoney(size) {
+  if (!size || size === buckSize) return;
+  buckSize = size;
+  try { const o = await rpc('hub_file_get', { p_owner: 'cash', p_name: 'list.json' }); bucks = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(o.data), c => c.charCodeAt(0)))); draw(); } catch { buckSize = null; }
+}
+// 지난번 마감일로 다음에 열릴 때를 어림합니다. 올해 공고가 아니라는 표시를 꼭 같이 보여 줍니다.
+const nextOn = x => { if (x.d) return x.d; const w = x.e || x.w; if (!w) return '9'; const y = today().getFullYear(), s = `${y}-${w}`; return left(s) >= 0 ? s : `${y + 1}-${w}`; };
+const openBucks = k => bucks.list.filter(x => (!k || x.k === k) && (!x.d || left(x.d) >= 0)).sort((a, b) => (b.f - a.f) || (nextOn(a) < nextOn(b) ? -1 : 1));
+const short만 = n => n >= 1e4 ? `${Math.round(n / 1e4).toLocaleString()}만원` : '';
+const when = x => x.d ? dd(x.d) : x.e ? `<span class="dd none">${+x.e.slice(0, 2)}월</span>` : x.w ? `<span class="dd none">${+x.w.slice(0, 2)}월쯤</span>` : '<span class="dd none">상시</span>';
+const inHub = n => S.items.find(i => i.name === n);
+const keepBtn = (attr, n) => inHub(n) ? `<button class="btn" data-item="${inHub(n).id}">담은 것 보기</button>` : `<button class="btn go" ${attr}>공고에 담기</button>`;
+const buckRow = x => `<details class="ben pay"><summary>${when(x)}<span><span class="t">${esc(x.n)}</span><span class="m">${esc(x.m || x.q)}</span></span><span class="won"><b>${esc(x.am ? `${/최대/.test(x.a) ? '최대 ' : ''}${short만(x.am)}` : x.a.length < 13 ? x.a : '')}</b></span></summary><dl>${[['금액', x.a], ['신청', x.d ? `${md(x.d)}까지. ${x.t}` : x.w ? `지난번 마감 ${+x.w.slice(0, 2)}/${+x.w.slice(3)}. 새 공고는 아직이에요. ${x.t}` : x.t], ['조건', x.q], ['추천서', x.r], ['주는 곳', x.o]].filter(r => r[1]).map(([t, v]) => `<dt>${t}</dt><dd>${esc(v)}</dd>`).join('')}</dl><div class="btns" style="margin-top:12px">${/^https?:/.test(x.u) ? `<a class="btn" href="${esc(x.u)}" target="_blank" rel="noopener noreferrer">사이트 열기</a>` : ''}${x.d ? keepBtn(`data-buck="${bucks.list.indexOf(x)}"`, x.n) : ''}</div></details>`;
+const moneyHit = t => (C.q || '').toLowerCase().split(/\s+/).filter(Boolean).every(w => t.toLowerCase().includes(w));
+const conList = () => bucks.con.filter(x => (!x[3] || left(x[3]) >= 0) && moneyHit(`${x[1]} ${x[2]} ${x[5]}`)).sort((a, b) => C.csort === 'end' ? ((a[3] || '9') < (b[3] || '9') ? -1 : 1) : b[4] - a[4]);
+const conRow = x => { const had = inHub(x[1]); return `<div class="row posting">${dd(x[3])}<span><a class="t" href="https://linkareer.com/activity/${x[0]}" target="_blank" rel="noopener noreferrer">${esc(x[1])}</a><span class="m">${esc([x[2], x[5]].filter(Boolean).join(', '))}</span></span><span class="won tags"><b>${x[6] ? '최고' : '총'} ${x[4] >= 1e4 ? `${+(x[4] / 1e4).toFixed(2)}억원` : `${x[4].toLocaleString()}만원`}</b></span><span class="p">${had ? '담음' : `<button class="btn" data-con="${x[0]}">담기</button>`}</span></div>`; };
+const EMPTY = '<p class="empty" style="padding:28px 16px">맞는 것이 없어요. 찾는 말을 바꿔 보세요.</p>';
+const group = (t, sub, l, one) => l.length ? `<h2 class="big" style="margin:26px 0 4px">${t}</h2><p class="sub" style="margin:0 0 12px">${sub}</p><div class="rows ${one || ''}">${l.map(buckRow).join('')}</div>` : '';
+const keepMoney = attempt(async x => {
+  open = await rpc('hub_add', { p_data: { name: x.n, host: x.o, url: x.u, type: '🏫 현장실습·학교', field: '일반·기타', status: '접수중', reward: x.a, judge: [x.m, x.q].filter(Boolean).join(' / ').slice(0, 900), applyPeriod: x.t, ...(x.d && { deadline: x.d }) } });
+  await load(); toast('공고에 담았어요');
+});
+const keepCon = attempt(async id => {
+  const x = bucks.con.find(v => v[0] === id);
+  open = await rpc('hub_add', { p_data: { name: x[1], host: x[2], url: `https://linkareer.com/activity/${x[0]}`, type: '🏆 공모전', field: '일반·기타', status: '접수중', reward: x[5] || `총 ${x[4].toLocaleString()}만원`, judge: '대회 전체 목록에서 담은 것. 자격과 제출물은 공고에서 확인.', ...(x[3] && { deadline: x[3] }) } });
+  await load(); toast('공고에 담았어요');
+});
+function buckPage(k) {
+  const l = openBucks(k).filter(x => moneyHit(`${x.n} ${x.o} ${x.q} ${x.m}`)), f = l.filter(x => x.f), rest = l.filter(x => !x.f), yr = today().getFullYear();
+  return group('지금 낼 수 있어요', '마감이 정해진 것부터.', f.filter(x => x.d))
+    + group(k === 'sch' ? '곧 열려요' : '때 되면 열려요', '지난번 마감일로 본 순서예요. 새 공고가 뜨면 날짜와 조건을 다시 확인해요.', f.filter(x => !x.d && (x.w || x.e)))
+    + group('언제든 돼요', '날짜가 따로 없는 것.', f.filter(x => !x.d && !x.w && !x.e))
+    + group(k === 'sch' ? '조건을 봐야 하는 것' : '나중에 쓰거나 조건을 봐야 하는 것', k === 'sch' ? '소득, 학교 추천, 성적 조건이 까다롭거나 확인이 안 된 것.' : '취업한 뒤나 졸업 학기에 챙길 것도 있어요.', rest)
+    || EMPTY;
+}
+const TABS = [['pick', '추천 대회'], ['sch', '장학금'], ['gov', '나라, 충북 지원금'], ['con', '대회 전부']];
 function cashPage() {
-  const list = huntList(), sch = scholarships();
-  return `<div class="head"><div><h1>상금</h1><div class="sub">글이나 결과물을 내서 돈 받는 것만 모았어요. 하루면 되는 것 ${cashItems().filter(CASH[1][2]).length}건.</div></div></div>
-  <div class="side"><section><div class="chips" style="margin-top:0">${CASH.map(([k, t, f]) => `<button class="chip" data-cash="${k}" aria-pressed="${C.quick === k}">${t} <span class="num">${cashItems().filter(f).length}</span></button>`).join('')}<select data-cashsort aria-label="정렬">${[['hunt', '챙기기 좋은 순'], ['top', '1등 상금 큰 순'], ['deadline', '마감순']].map(([k, t]) => `<option value="${k}" ${C.sort === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-  <div class="rows">${list.slice(0, cashShown).map(cashRow).join('') || '<p class="empty" style="padding:28px 16px">조건에 맞는 공고가 없어요.</p>'}</div>${list.length > cashShown ? '<p><button class="btn" data-do="morecash">더 보기</button></p>' : ''}</section>
-  <section><h2 class="big" style="margin-bottom:14px">장학금</h2>${sch.length ? `<div class="rows one">${sch.map(benefitRow).join('')}</div><p class="sub"><a href="#benefits">지원금, 크레딧, 학생 할인도 보기</a></p>` : '<p class="sub">아직 옮겨 온 장학금이 없어요.</p>'}</section></div>`;
+  const tab = TABS.some(t => t[0] === C.tab) ? C.tab : 'pick', list = huntList(), n = { pick: cashItems().length, sch: openBucks('sch').length, gov: openBucks('gov').length, con: bucks.con.filter(x => !x[3] || left(x[3]) >= 0).length };
+  const soon = openBucks().filter(x => x.f && nextOn(x) !== '9').slice(0, 14);
+  const head = `<div class="head"><div><h1>돈</h1><div class="sub">대회 상금, 장학금, 나라와 충북 지원금을 한곳에 모았어요.${bucks.at ? ` 장학금과 지원금은 ${md(bucks.at)}에 모은 것.` : ''}</div></div></div><div class="chips kinds">${TABS.map(([k, t]) => `<button class="chip" data-tab="${k}" aria-pressed="${tab === k}">${t} <span class="num">${n[k]}</span></button>`).join('')}</div>`;
+  const find = more => `<div class="filters four" style="margin-top:14px"><input type="search" id="q" data-m="q" placeholder="이름, 주는 곳, 조건으로 찾기" aria-label="찾기" value="${esc(C.q || '')}">${more || ''}</div>`;
+  if (tab === 'sch' || tab === 'gov') return `${head}${find()}<div id="bucks">${buckPage(tab)}</div>${tab === 'gov' ? '<p class="sub"><a href="#benefits">AI 크레딧, 클라우드, 학생 할인 보기</a></p>' : ''}`;
+  if (tab === 'con') { const l = conList(); return `${head}${find(`<select data-csort aria-label="정렬"><option value="won">상금 큰 순</option><option value="end" ${C.csort === 'end' ? 'selected' : ''}>마감순</option></select>`)}<p class="sub" style="margin:12px 0 10px"><span id="count">${l.length}건</span>. 링커리어에 열린 대회 중 상금이 있는 것 전부예요. 자격은 안 걸러서 업체나 특정 지역만 되는 것도 있어요.</p><div class="rows" id="bucks">${l.slice(0, conShown).map(conRow).join('') || EMPTY}</div>${l.length > conShown ? '<p><button class="btn" data-do="morecon">더 보기</button></p>' : ''}`; }
+  return `${head}<div class="side" style="margin-top:14px"><section><div class="chips" style="margin-top:0">${CASH.map(([k, t, f]) => `<button class="chip" data-cash="${k}" aria-pressed="${C.quick === k}">${t} <span class="num">${cashItems().filter(f).length}</span></button>`).join('')}<select data-cashsort aria-label="정렬">${[['hunt', '챙기기 좋은 순'], ['top', '1등 상금 큰 순'], ['deadline', '마감순']].map(([k, t]) => `<option value="${k}" ${C.sort === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+  <div class="rows">${list.slice(0, cashShown).map(cashRow).join('') || EMPTY}</div>${list.length > cashShown ? '<p><button class="btn" data-do="morecash">더 보기</button></p>' : ''}</section>
+  <section><h2 class="big">다음에 받을 장학금, 지원금</h2><p class="sub" style="margin:4px 0 12px">"월쯤"은 지난번 마감으로 본 때예요.</p><div class="rows one">${soon.map(buckRow).join('') || '<p class="empty" style="padding:28px 16px">불러오는 중</p>'}</div></section></div>`;
 }
 
 /* ── 공고 ── */
@@ -479,7 +520,7 @@ const upload = attempt(async (owner, files) => {
   await load(); toast('넣었어요');
 });
 const ACT = {
-  close() { open = null; draw(); }, add: () => add(false), addrec: () => add(true), more() { shown += 100; draw(); }, morecash() { cashShown += 60; draw(); }, moreinterns() { internShown += 150; draw(); },
+  close() { open = null; draw(); }, add: () => add(false), addrec: () => add(true), more() { shown += 100; draw(); }, morecon() { conShown += 120; draw(); }, morecash() { cashShown += 60; draw(); }, moreinterns() { internShown += 150; draw(); },
   alldates() { onDate = null; draw(); },
   speak, retry: () => enter(), 
   async copylink() { try { await navigator.clipboard.writeText(myLink()); toast('복사했어요'); } catch { ask(`<h2>전용 링크</h2><textarea readonly style="min-height:90px">${esc(myLink())}</textarea>${foot('닫기')}`, () => {}); } },
@@ -496,7 +537,7 @@ const ACT = {
   saveme: attempt(async () => { await rpc('hub_meta', { p_key: 'me', p_value: $('#me').value }); $('#me').blur(); await load(); toast('저장했어요'); }),
 };
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-do],[data-item],[data-job],[data-quick],[data-month],[data-date],[data-file],[data-cat],[data-open],[data-save],[data-dev],[data-keep],[data-jobkind],[data-cash]');
+  const t = e.target.closest('[data-do],[data-item],[data-job],[data-quick],[data-month],[data-date],[data-file],[data-cat],[data-open],[data-save],[data-dev],[data-keep],[data-jobkind],[data-cash],[data-tab],[data-buck],[data-con]');
   if (!t) return;
   const d = t.dataset;
   if (t.tagName === 'A' && (d.item || d.job)) e.preventDefault();
@@ -511,12 +552,16 @@ document.addEventListener('click', e => {
   else if (d.month) { const [y, m] = month.split('-').map(Number); month = d.month === '0' ? null : iso(new Date(y, m - 1 + Number(d.month), 1)).slice(0, 7); draw(); }
   else if (d.date) { onDate = d.date; if (page() === 'board') draw(); else location.hash = 'board'; }
   else if (d.file) { fileOpen = d.file; draw(); }
+  else if (d.tab) { C.tab = d.tab; C.q = ''; conShown = 80; store.set('cash', C); draw(); scrollTo(0, 0); }
+  else if (d.buck) keepMoney(bucks.list[+d.buck]);
+  else if (d.con) keepCon(d.con);
   else if (d.cash) { C.quick = d.cash; cashShown = 60; store.set('cash', C); draw(); }
   else if ('cat' in d) { benefitCat = d.cat; draw(); }
 });
 document.addEventListener('input', e => {
   const nk = e.target.dataset?.n;
   if (nk) { N[nk] = e.target.value; internShown = 80; store.set('interns', N); const r = internList(); $('#rows').innerHTML = r.html || NONE; $('#count').textContent = `${r.n}건`; return; }
+  if (e.target.dataset?.m) { C.q = e.target.value; conShown = 80; if (C.tab === 'con') { const l = conList(); $('#bucks').innerHTML = l.slice(0, conShown).map(conRow).join('') || EMPTY; $('#count').textContent = `${l.length}건`; } else $('#bucks').innerHTML = buckPage(C.tab); return; }
   const k = e.target.dataset?.f;
   if (!k) return;
   F[k] = e.target.value; const had = onDate; onDate = null; shown = 80; store.set('filters', F);
@@ -526,6 +571,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const t = e.target, drop = t.closest('[data-drop]');
   if (drop) return upload(drop.dataset.drop, [...t.files]);
+  if ('csort' in t.dataset) { C.csort = t.value; store.set('cash', C); return draw(); }
   if ('cashsort' in t.dataset) { C.sort = t.value; store.set('cash', C); return draw(); }
   if (t.dataset.e) return change(t.closest('#panel') && open, { [t.dataset.e]: t.value }, '저장했어요');
   if (t.id === 'name' || t.id === 'model') attempt(async () => { await rpc('hub_meta', { p_key: t.id, p_value: t.value.trim() }); await load(); toast('저장했어요'); })();
@@ -547,7 +593,7 @@ document.addEventListener('submit', e => {
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || dialog.open || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'Escape' && open) ACT.close();
-  if (e.key === '/' ) { e.preventDefault(); if (!['board', 'interns'].includes(page())) location.hash = 'board'; setTimeout(() => $('#q')?.focus(), 30); }
+  if (e.key === '/' ) { e.preventDefault(); if (!['board', 'interns', 'cash'].includes(page()) || (page() === 'cash' && !$('#q'))) location.hash = 'board'; setTimeout(() => $('#q')?.focus(), 30); }
 });
 addEventListener('hashchange', () => { if (takeKey()) return enter(); if (document.body.classList.contains('gate')) return; if (page() !== 'board') onDate = null; if (page() === 'jobs') open = null; draw(); scrollTo(0, 0); });
 
